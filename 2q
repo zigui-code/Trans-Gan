@@ -1,0 +1,148 @@
+import glob
+import os
+import cv2
+import numpy as np
+from skimage.metrics import structural_similarity as ssim
+from skimage.metrics import peak_signal_noise_ratio as psnr
+from tqdm import tqdm
+import argparse
+
+
+def load_image(image_path):
+    """加载图片并转换为RGB格式"""
+    image = cv2.imread(image_path)
+    if image is None:
+        raise ValueError(f"无法加载图片: {image_path}")
+    # OpenCV默认是BGR，转换为RGB
+    image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+    return image
+
+
+def calculate_psnr(img1, img2):
+    """计算两张图片的PSNR"""
+    # 确保图片尺寸相同
+    if img1.shape != img2.shape:
+        # 将图片调整为相同尺寸（使用较小的尺寸）
+        h = min(img1.shape[0], img2.shape[0])
+        w = min(img1.shape[1], img2.shape[1])
+        img1 = img1[:h, :w]
+        img2 = img2[:h, :w]
+
+    return psnr(img1, img2, data_range=255)
+
+
+def calculate_ssim(img1, img2):
+    """计算两张图片的SSIM"""
+    # 确保图片尺寸相同
+    if img1.shape != img2.shape:
+        h = min(img1.shape[0], img2.shape[0])
+        w = min(img1.shape[1], img2.shape[1])
+        img1 = img1[:h, :w]
+        img2 = img2[:h, :w]
+
+    # 如果是彩色图片，需要指定channel_axis
+    if len(img1.shape) == 3:
+        return ssim(img1, img2, channel_axis=2, data_range=255)
+    else:
+        return ssim(img1, img2, data_range=255)
+
+
+def get_matching_files(restored_folder, original_folder):
+    """获取两个文件夹中匹配的图片文件"""
+    # 支持的图片格式
+    image_extensions = {'.jpg', '.jpeg', '.png', '.bmp', '.tiff', '.tif'}
+
+    restored_files = set()
+    original_files = set()
+
+    # 获取修复文件夹中的图片
+    for file in os.listdir(restored_folder):
+        if os.path.splitext(file.lower())[1] in image_extensions:
+            restored_files.add(file)
+
+    # 获取原图文件夹中的图片
+    for file in os.listdir(original_folder):
+        if os.path.splitext(file.lower())[1] in image_extensions:
+            original_files.add(file)
+
+    # 找到匹配的文件
+    matching_files = restored_files.intersection(original_files)
+
+    return sorted(list(matching_files))
+
+
+def compare_images(restored_folder, original_folder):
+    """比较两个文件夹中的图片"""
+
+    # 检查文件夹是否存在
+    if not os.path.exists(restored_folder):
+        raise ValueError(f"修复图片文件夹不存在: {restored_folder}")
+    if not os.path.exists(original_folder):
+        raise ValueError(f"原图文件夹不存在: {original_folder}")
+
+    # 获取匹配的文件
+    matching_files = get_matching_files(restored_folder, original_folder)
+
+    if not matching_files:
+        print("没有找到匹配的图片文件！")
+        return
+
+    print(f"找到 {len(matching_files)} 对匹配的图片")
+
+    psnr_values = []
+    ssim_values = []
+    failed_files = []
+
+    # 使用tqdm显示进度条
+    for filename in tqdm(matching_files, desc="处理图片", unit="张"):
+        try:
+            # 加载图片
+            restored_path = os.path.join(restored_folder, filename)
+            original_path = os.path.join(original_folder, filename)
+
+            restored_img = load_image(restored_path)
+            original_img = load_image(original_path)
+
+            # 计算PSNR和SSIM
+            psnr_value = calculate_psnr(original_img, restored_img)
+            ssim_value = calculate_ssim(original_img, restored_img)
+
+            psnr_values.append(psnr_value)
+            ssim_values.append(ssim_value)
+
+        except Exception as e:
+            failed_files.append((filename, str(e)))
+            print(f"\n处理 {filename} 时出错: {e}")
+
+    # 计算平均值
+    if psnr_values and ssim_values:
+        avg_psnr = np.mean(psnr_values)
+        avg_ssim = np.mean(ssim_values)
+
+        print("\n" + "=" * 50)
+        print("图片质量评估结果")
+        print("=" * 50)
+        print(f"成功处理的图片数量: {len(psnr_values)}")
+        print(f"平均 PSNR: {avg_psnr:.4f} dB")
+        print(f"平均 SSIM: {avg_ssim:.4f}")
+
+        if failed_files:
+            print(f"\n失败的文件数量: {len(failed_files)}")
+            for filename, error in failed_files:
+                print(f"  - {filename}: {error}")
+    else:
+        print("没有成功处理任何图片！")
+
+
+if __name__ == "__main__":
+    restored_folder_prefix = "/opt/data/private/dcc/transformer/results_celeba*"  # 修复后图片文件夹
+    original_folder = "/opt/data/private/celeba256_test"  # 原图文件夹
+    print("===========")
+    folders = glob.glob(restored_folder_prefix)
+    folders = [f for f in folders if os.path.isdir(f)]
+    folders.sort()
+    print(len(folders))
+    for i, folder in folders:
+        print(f"正在处理文件夹:{os.path.basename(folder)}")
+        compare_images(folder, original_folder)
+
